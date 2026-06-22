@@ -12,3 +12,4 @@ srccode/
 .vscode/
 crypto_quant_trading/
 
+__pycache__/
