@@ -1,0 +1,14 @@
+.team/
+.transcripts/
+.sessions/
+.tasks/
+.skill_data/
+srccode/
+
+*.pdf
+
+*.log
+
+.vscode/
+crypto_quant_trading/
+

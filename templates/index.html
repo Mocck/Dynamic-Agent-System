@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Agent Teams - Web UI</title>
+    <script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); min-height: 100vh; display: flex; justify-content: center; align-items: center; padding: 20px; }
+        .container { width: 100%; max-width: 1400px; background: white; border-radius: 20px; box-shadow: 0 20px 60px rgba(0,0,0,0.3); overflow: hidden; display: grid; grid-template-columns: 300px 1fr 300px; height: 90vh; }
+        .sidebar { background: #2c3e50; color: white; padding: 20px; overflow-y: auto; }
+        .sidebar h2 { font-size: 18px; margin-bottom: 20px; padding-bottom: 10px; border-bottom: 2px solid #34495e; }
+        .team-list, .session-list { margin-bottom: 30px; }
+        .team-item, .session-item { padding: 10px; margin: 5px 0; background: #34495e; border-radius: 8px; cursor: pointer; transition: all 0.3s; user-select: none; }
+        .team-item:hover, .session-item:hover { background: #3d566e; transform: translateX(5px); }
+        .team-item.active, .session-item.active { background: #667eea; }
+        .btn { width: 100%; padding: 10px; margin-top: 10px; background: #667eea; color: white; border: none; border-radius: 8px; cursor: pointer; font-size: 14px; transition: all 0.3s; }
+        .btn:hover { background: #5568d3; transform: translateY(-2px); }
+        .chat-container { display: flex; flex-direction: column; background: #f8f9fa; overflow: hidden; min-height: 0; }
+        .chat-header { background: white; padding: 20px; border-bottom: 1px solid #e0e0e0; display: flex; justify-content: space-between; align-items: center; flex-shrink: 0; }
+        .chat-header h1 { font-size: 24px; color: #2c3e50; }
+        .status-badge { padding: 8px 16px; border-radius: 20px; font-size: 12px; font-weight: bold; }
+        .status-idle { background: #e8f5e9; color: #2e7d32; }
+        .status-thinking { background: #fff3e0; color: #e65100; animation: pulse 1.5s infinite; }
+        @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.6} }
+        .chat-messages { flex: 1; overflow-y: auto; padding: 20px; min-height: 0; scrollbar-width: thin; scrollbar-color: #c1c1c1 #f0f0f0; }
+        .chat-messages::-webkit-scrollbar { width: 8px; }
+        .chat-messages::-webkit-scrollbar-track { background: #f0f0f0; border-radius: 4px; }
+        .chat-messages::-webkit-scrollbar-thumb { background: #c1c1c1; border-radius: 4px; }
+        .chat-messages::-webkit-scrollbar-thumb:hover { background: #a0a0a0; }
+        .message { margin-bottom: 20px; display: flex; animation: slideIn 0.3s ease-out; }
+        @keyframes slideIn { from { opacity:0; transform:translateY(10px) } to { opacity:1; transform:translateY(0) } }
+        .message.user { justify-content: flex-end; }
+        .message-content { max-width: 70%; padding: 15px 20px; border-radius: 18px; position: relative; }
+        .message.user .message-content { background: #667eea; color: white; border-bottom-right-radius: 4px; }
+        .message.assistant .message-content { background: white; color: #2c3e50; border-bottom-left-radius: 4px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); }
+        .message-time { font-size: 11px; opacity: 0.7; margin-top: 5px; }
+        .tool-use { background: #f0f0f0; padding: 10px; margin-top: 10px; border-radius: 8px; font-family: 'Courier New', monospace; font-size: 12px; }
+        .chat-input-container { background: white; padding: 20px; border-top: 1px solid #e0e0e0; flex-shrink: 0; }
+        .chat-input-wrapper { display: flex; gap: 10px; }
+        .chat-input { flex: 1; padding: 15px; border: 2px solid #e0e0e0; border-radius: 25px; font-size: 14px; outline: none; transition: all 0.3s; }
+        .chat-input:focus { border-color: #667eea; }
+        .send-btn { padding: 15px 30px; background: #667eea; color: white; border: none; border-radius: 25px; cursor: pointer; font-size: 14px; font-weight: bold; transition: all 0.3s; }
+        .send-btn:hover { background: #5568d3; transform: scale(1.05); }
+        .send-btn:disabled { background: #ccc; cursor: not-allowed; transform: none; }
+        .stats-panel { background: #f8f9fa; padding: 20px; overflow-y: auto; }
+        .stats-panel h2 { font-size: 18px; margin-bottom: 20px; color: #2c3e50; }
+        .stat-card { background: white; padding: 15px; margin-bottom: 15px; border-radius: 12px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); }
+        .stat-label { font-size: 12px; color: #7f8c8d; margin-bottom: 5px; }
+        .stat-value { font-size: 24px; font-weight: bold; color: #2c3e50; }
+        .progress-bar { width: 100%; height: 8px; background: #e0e0e0; border-radius: 4px; overflow: hidden; margin-top: 10px; }
+        .progress-fill { height: 100%; background: linear-gradient(90deg, #667eea, #764ba2); transition: width 0.3s; }
+        .progress-fill.warning { background: linear-gradient(90deg, #f39c12, #e74c3c); }
+        .progress-fill.danger { background: linear-gradient(90deg, #e74c3c, #c0392b); }
+        .alert { padding: 12px; margin-bottom: 15px; border-radius: 8px; font-size: 13px; }
+        .alert-warning { background: #fff3cd; color: #856404; border-left: 4px solid #ffc107; }
+        .alert-danger { background: #f8d7da; color: #721c24; border-left: 4px solid #dc3545; }
+        .welcome-screen { display: flex; flex-direction: column; justify-content: center; align-items: center; height: 100%; color: #7f8c8d; }
+        .welcome-screen h2 { font-size: 32px; margin-bottom: 10px; }
+        .welcome-screen p { font-size: 16px; }
+        .modal { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); justify-content: center; align-items: center; z-index: 1000; }
+        .modal.active { display: flex; }
+        .modal-content { background: white; padding: 30px; border-radius: 12px; max-width: 500px; width: 90%; }
+        .modal-content h3 { margin-bottom: 20px; color: #2c3e50; }
+        .form-group { margin-bottom: 15px; }
+        .form-group label { display: block; margin-bottom: 5px; color: #2c3e50; font-weight: 500; }
+        .form-group input, .form-group textarea { width: 100%; padding: 10px; border: 2px solid #e0e0e0; border-radius: 8px; font-size: 14px; }
+        .form-group input:focus, .form-group textarea:focus { outline: none; border-color: #667eea; }
+        .modal-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 20px; }
+        .btn-secondary { background: #95a5a6; }
+        .btn-secondary:hover { background: #7f8c8d; }
+        .session-dropdown { position: absolute; top: 100%; left: 0; right: 0; background: #2c3e50; border: 2px solid #34495e; border-radius: 8px; margin-top: 5px; max-height: 300px; overflow-y: auto; z-index: 1000; box-shadow: 0 4px 12px rgba(0,0,0,0.3); }
+        .session-dropdown .session-list { margin: 0; }
+        .session-dropdown .session-item { margin: 0; border-radius: 0; border-bottom: 1px solid #34495e; }
+        .session-dropdown .session-item:last-child { border-bottom: none; }
+        .session-dropdown .session-item:hover { transform: none; background: #3d566e; }
+        .member-item { padding: 8px 10px; margin: 4px 0; background: #34495e; border-radius: 6px; font-size: 12px; }
+        .member-name { font-weight: bold; color: #ecf0f1; }
+        .member-role { color: #95a5a6; font-size: 11px; }
+        .member-status { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 10px; font-weight: bold; margin-top: 4px; }
+        .status-working { background: #27ae60; color: white; }
+        .status-idle { background: #7f8c8d; color: white; }
+        .status-starting { background: #f39c12; color: white; }
+        .status-error { background: #e74c3c; color: white; }
+        .status-shutdown { background: #7f8c8d; color: #ccc; }
+        .btn-dismiss { background: none; border: none; color: #e74c3c; cursor: pointer; font-size: 14px; opacity: 0.6; }
+        .btn-dismiss:hover { opacity: 1; }
+        .btn-delete { background: none; border: none; color: #e74c3c; cursor: pointer; font-size: 14px; padding: 0 4px; opacity: 0.6; }
+        .btn-delete:hover { opacity: 1; }
+        .tool-status { margin: 8px 20px; padding: 10px 16px; border-radius: 10px; font-size: 13px; animation: slideIn 0.3s ease-out; }
+        .tool-running { background: #fff3e0; border-left: 4px solid #ff9800; }
+        .tool-running .tool-spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid #ff9800; border-top-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite; margin-right: 8px; vertical-align: middle; }
+        .tool-completed { background: #e8f5e9; border-left: 4px solid #4caf50; }
+        .tool-completed .tool-check { display: inline-block; color: #4caf50; font-weight: bold; margin-right: 8px; }
+        .tool-result { margin: 8px 0 0 22px; }
+        .tool-result summary { cursor: pointer; color: #667eea; font-size: 12px; }
+        .tool-result pre { margin-top: 6px; padding: 8px 10px; background: #263238; color: #aed581; border-radius: 6px; font-size: 11px; max-height: 300px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        .md-content h1,.md-content h2,.md-content h3 { margin: 12px 0 6px; color: #2c3e50; }
+        .md-content h1 { font-size: 1.4em; border-bottom: 2px solid #e0e0e0; padding-bottom: 4px; }
+        .md-content h2 { font-size: 1.2em; } .md-content h3 { font-size: 1.05em; }
+        .md-content p { margin: 4px 0 8px; line-height: 1.5; }
+        .md-content ul,.md-content ol { margin: 4px 0 8px; padding-left: 24px; }
+        .md-content li { margin: 2px 0; line-height: 1.5; }
+        .md-content strong { color: #2c3e50; }
+        .md-content a { color: #667eea; }
+        .md-content blockquote { margin: 8px 0; padding: 6px 14px; border-left: 4px solid #667eea; background: #f0f0f5; border-radius: 0 6px 6px 0; color: #555; }
+        .md-content code { background: #f0f0f0; padding: 2px 6px; border-radius: 4px; font-family: Consolas,monospace; font-size: 0.9em; color: #e74c3c; }
+        .md-content pre { background: #263238; color: #aed581; padding: 14px 18px; border-radius: 8px; overflow-x: auto; margin: 10px 0; font-size: 0.85em; line-height: 1.4; }
+        .md-content pre code { background: none; padding: 0; color: inherit; }
+        .md-content table { border-collapse: collapse; margin: 10px 0; width: 100%; font-size: 0.9em; }
+        .md-content th,.md-content td { border: 1px solid #ddd; padding: 8px 12px; text-align: left; }
+        .md-content th { background: #f5f5f5; font-weight: 600; }
+        .md-content hr { border: none; border-top: 1px solid #e0e0e0; margin: 16px 0; }
+        .message.user .md-content code { background: rgba(255,255,255,0.2); color: #fff; }
+        .message.user .md-content pre { background: rgba(0,0,0,0.3); }
+        .message.user .md-content a { color: #ffd54f; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <div class="sidebar">
+        <h2>🏢 Teams</h2>
+        <div class="team-list" id="teamList"><div class="team-item active" data-team="default"><div>Default Team</div><small style="opacity:0.7">Main workspace</small></div></div>
+        <button class="btn" onclick="showCreateTeamModal()">+ Create Team</button>
+        <h2 style="margin-top:30px">💬 Sessions</h2>
+        <div style="margin-bottom:10px"><button class="btn" onclick="createNewSession()" style="margin-top:0">+ New Session</button></div>
+        <div style="position:relative">
+            <button class="btn" onclick="toggleSessionDropdown()" id="sessionDropdownBtn" style="width:100%;text-align:left;display:flex;justify-content:space-between;align-items:center"><span id="currentSessionLabel">Select a session</span><span>▼</span></button>
+            <div class="session-dropdown" id="sessionDropdown" style="display:none"><div class="session-list" id="sessionList"><small style="opacity:0.7;padding:10px;display:block">No sessions</small></div></div>
+        </div>
+        <h2 style="margin-top:30px">🔧 Skills</h2>
+        <button class="btn" onclick="showSkillsModal()">View Skills</button>
+        <h2 style="margin-top:30px;cursor:pointer" onclick="checkInbox()">📬 Inbox <small id="inboxCount" style="opacity:0.7">-</small></h2>
+        <button class="btn" onclick="checkInbox()" style="margin-top:5px">Refresh Inbox</button>
+        <h2 style="margin-top:30px">👥 Team Members</h2>
+        <div class="member-list" id="memberList"><small style="opacity:0.7">Select a team</small></div>
+    </div>
+    <div class="chat-container">
+        <div class="chat-header"><div><h1>Agent Teams</h1><small id="currentTeam">Team: default</small></div><span class="status-badge status-idle" id="statusBadge">Idle</span></div>
+        <div class="chat-messages" id="chatMessages"><div class="welcome-screen"><h2>👋 Welcome to Agent Teams</h2><p>Create a new session to start chatting with AI agents</p></div></div>
+        <div class="chat-input-container"><div class="chat-input-wrapper"><input type="text" class="chat-input" id="messageInput" placeholder="Type your message..." disabled><button class="send-btn" id="sendBtn" onclick="sendMessage()" disabled>Send</button></div></div>
+    </div>
+    <div class="stats-panel">
+        <h2>📊 Context Stats</h2><div id="contextAlerts"></div>
+        <div class="stat-card"><div class="stat-label">Token Usage</div><div class="stat-value" id="tokenCount">0</div><div class="progress-bar"><div class="progress-fill" id="tokenProgress" style="width:0%"></div></div><small id="tokenPercent" style="color:#7f8c8d">0% used</small></div>
+        <div class="stat-card"><div class="stat-label">Messages</div><div class="stat-value" id="messageCount">0</div></div>
+        <div class="stat-card"><div class="stat-label">Context Window</div><div class="stat-value" id="contextWindow">200K</div></div>
+        <button class="btn" onclick="compactContext()" id="compactBtn" disabled>🗜️ Compact Context</button>
+        
+</div>
+
+<div class="modal" id="createTeamModal">
+    <div class="modal-content">
+        <h3>Create New Team</h3>
+        <div class="form-group"><label>Team Name</label><input type="text" id="teamName" placeholder="e.g., research-team"></div>
+        <div class="form-group"><label>Description</label><textarea id="teamDescription" rows="3" placeholder="Optional description"></textarea></div>
+        <div class="modal-actions"><button class="btn btn-secondary" onclick="closeCreateTeamModal()">Cancel</button><button class="btn" onclick="createTeam()">Create</button></div>
+    </div>
+</div>
+
+<div class="modal" id="skillsModal">
+    <div class="modal-content" style="max-width:700px">
+        <h3>🔧 Available Skills</h3>
+        <div id="skillsList" style="max-height:400px;overflow-y:auto;margin:20px 0"><p style="text-align:center;color:#7f8c8d">Loading skills...</p></div>
+        <div class="modal-actions"><button class="btn" onclick="closeSkillsModal()">Close</button></div>
+    </div>
+</div>
+
+<script>
+let socket = null;
+let currentSessionId = null;
+let currentTeam = 'default';
+let isProcessing = false;
+
+document.addEventListener('DOMContentLoaded', () => {
+    initializeSocket();
+    loadTeams();
+    loadSessions().then(() => checkAndLoadFirstSession());
+    loadSystemInfo();
+    setupInputHandlers();
+    setInterval(loadSessions, 10000);
+    setInterval(loadTeams, 15000);
+    setInterval(() => { if (currentTeam) loadMembers(currentTeam); }, 15000);
+});
+
+async function checkInbox() {
+    if (!currentTeam) return;
+    try {
+        const r = await fetch('/api/teams/'+currentTeam+'/inbox');
+        const d = await r.json();
+        const el = document.getElementById('inboxCount');
+        if (d.success && d.messages.length > 0) {
+            el.textContent = '('+d.messages.length+' new)';
+            el.style.color = '#e74c3c';
+        } else {
+            el.textContent = '(0)'; el.style.color = '#7f8c8d';
+        }
+    } catch(e) {}
+}
+setInterval(checkInbox, 30000);
+
+async function checkAndLoadFirstSession() {
+    if (currentTeam) { console.log('[init] Auto-loading sessions for team:', currentTeam); switchTeam(currentTeam); }
+}
+
+async function loadSystemInfo() {
+    try {
+        const r = await fetch('/api/info');
+        document.getElementById('modelName').textContent = (await r.json()).model || 'Unknown';
+    } catch (e) { document.getElementById('modelName').textContent = 'Error loading'; }
+}
+
+function initializeSocket() {
+    socket = io();
+    socket.on('connect', () => updateStatus('idle', 'Connected'));
+    socket.on('disconnect', () => updateStatus('idle', 'Disconnected'));
+    socket.on('session_created', (data) => {
+        currentSessionId = data.session_id;
+        document.getElementById('messageInput').disabled = false;
+        document.getElementById('sendBtn').disabled = false;
+        document.getElementById('compactBtn').disabled = false;
+        updateStats(data.stats);
+        addSystemMessage(`Session created: ${data.session_id}`);
+    });
+    socket.on('agent_status', (data) => { if (data.session_id === currentSessionId) { updateStatus(data.status, data.message); loadMembers(currentTeam).catch(()=>{}); } });
+    socket.on('team_changed', (data) => {
+        if (data.session_id !== currentSessionId || !data.team_name) return;
+        currentTeam = data.team_name;
+        document.getElementById('currentTeam').textContent = `Team: ${currentTeam}`;
+        document.querySelectorAll('.team-item').forEach(item => {
+            item.classList.toggle('active', item.dataset.team === currentTeam);
+        });
+        loadMembers(currentTeam).catch(()=>{});
+        loadTeams().catch(()=>{});
+    });
+
+    let streamMsgEl = null, streamRendered = false;
+
+    socket.on('agent_response', (data) => {
+        if (data.session_id !== currentSessionId) return;
+        if (!streamRendered && (data.is_final || hasDisplayableAssistantContent(data.response))) {
+            addAssistantMessage(data.response);
+        }
+        streamRendered = false;
+        updateStats(data.stats);
+        loadMembers(currentTeam).catch(()=>{});
+        if (data.is_final) {
+            isProcessing = false; clearTimeout(window._processingTimeout);
+            updateStatus('idle', 'Idle');
+            document.getElementById('messageInput').disabled = false;
+            document.getElementById('sendBtn').disabled = false;
+            document.getElementById('messageInput').focus();
+            document.querySelectorAll('.tool-running').forEach(el => {
+                el.classList.remove('tool-running'); el.classList.add('tool-completed');
+            });
+        } else {
+            clearTimeout(window._processingTimeout);
+            window._processingTimeout = setTimeout(() => {
+                if (isProcessing) { isProcessing = false; updateStatus('idle','Timeout'); document.getElementById('messageInput').disabled=false; document.getElementById('sendBtn').disabled=false; addSystemMessage('Request timed out.','error'); socket.emit('reset_processing', {session_id: currentSessionId}); }
+            }, 600000);
+            updateStatus('thinking', 'Executing tools...');
+        }
+    });
+
+    socket.on('context_warning', (data) => { if (data.session_id === currentSessionId) showContextWarning(data.stats); });
+
+    socket.on('stream_start', (data) => {
+        if (data.session_id !== currentSessionId) return;
+        const md = document.getElementById('chatMessages');
+        streamMsgEl = document.createElement('div'); streamMsgEl.className = 'message assistant';
+        streamMsgEl.innerHTML = '<div class="message-content"><div class="stream-text"></div></div>';
+        md.appendChild(streamMsgEl); streamRendered = false; scrollToBottom();
+    });
+    socket.on('stream_chunk', (data) => {
+        if (data.session_id !== currentSessionId) return;
+        if (!streamMsgEl) {
+            const md = document.getElementById('chatMessages');
+            streamMsgEl = document.createElement('div'); streamMsgEl.className = 'message assistant';
+            streamMsgEl.innerHTML = '<div class="message-content"><div class="stream-text"></div></div>';
+            md.appendChild(streamMsgEl);
+        }
+        const td = streamMsgEl.querySelector('.stream-text');
+        if (td) td.innerHTML += escapeHtml(data.text);
+        scrollToBottom();
+    });
+    socket.on('stream_end', (data) => {
+        if (streamMsgEl) {
+            const cd = streamMsgEl.querySelector('.message-content');
+            if (cd) {
+                let h = '';
+                if (data.response && data.response.length > 0) data.response.forEach(b => {
+                    if (b.type === 'text') h += '<div class="md-content">'+renderMarkdown(b.text)+'</div>';
+                });
+                if (!h) { streamMsgEl.remove(); streamMsgEl = null; return; }
+                h += '<div class="message-time">'+new Date().toLocaleTimeString()+'</div>';
+                cd.innerHTML = h;
+            }
+            streamMsgEl = null; streamRendered = true; scrollToBottom();
+        }
+    });
+    socket.on('tool_status', (data) => {
+        if (data.session_id !== currentSessionId) return;
+        if (data.status === 'running') addToolRunning(data.tool_name, data.tool_id, data.input);
+        else if (data.status === 'completed') updateToolCompleted(data.tool_id, data.tool_name, data.result);
+        clearTimeout(window._processingTimeout);
+        window._processingTimeout = setTimeout(() => {
+            if (isProcessing) { isProcessing=false;updateStatus('idle','Timeout');document.getElementById('messageInput').disabled=false;document.getElementById('sendBtn').disabled=false;addSystemMessage('Request timed out.','error'); socket.emit('reset_processing', {session_id: currentSessionId}); }
+        }, 600000);
+    });
+    socket.on('error', (data) => {
+        if (data.session_id && data.session_id !== currentSessionId) return;
+        addSystemMessage('Error: '+data.message, 'error'); isProcessing = false;
+        updateStatus('idle', 'Error');
+        document.getElementById('messageInput').disabled = false;
+        document.getElementById('sendBtn').disabled = false;
+    });
+}
+
+function setupInputHandlers() {
+    document.getElementById('messageInput').addEventListener('keypress', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); } });
+}
+
+function createNewSession() {
+    if (!socket || !socket.connected) { addSystemMessage('Not connected to server.', 'error'); return; }
+    document.getElementById('messageInput').disabled = false;
+    document.getElementById('sendBtn').disabled = false;
+    document.getElementById('compactBtn').disabled = false;
+    socket.emit('create_session', { team_name: currentTeam, user_id: 'web_user' });
+    document.getElementById('chatMessages').innerHTML = '';
+    addSystemMessage('Creating new session...');
+}
+
+function sendMessage() {
+    const input = document.getElementById('messageInput');
+    const message = input.value.trim();
+    if (!message || !currentSessionId || !socket || !socket.connected) return;
+    if (isProcessing) { addSystemMessage('Still processing previous request...', 'error'); return; }
+    addUserMessage(message);
+    socket.emit('send_message', { session_id: currentSessionId, message: message });
+    input.value = ''; isProcessing = true;
+    updateStatus('thinking', 'Agent is thinking...');
+    document.getElementById('sendBtn').disabled = true;
+    clearTimeout(window._processingTimeout);
+    window._processingTimeout = setTimeout(() => {
+        if (isProcessing) { isProcessing=false;updateStatus('idle','Timeout');document.getElementById('messageInput').disabled=false;document.getElementById('sendBtn').disabled=false;addSystemMessage('Request timed out.','error'); socket.emit('reset_processing', {session_id: currentSessionId}); }
+    }, 600000);
+}
+
+function addUserMessage(text) {
+    const md = document.getElementById('chatMessages');
+    const d = document.createElement('div'); d.className = 'message user';
+    d.innerHTML = '<div class="message-content"><div>'+escapeHtml(text)+'</div><div class="message-time">'+new Date().toLocaleTimeString()+'</div></div>';
+    md.appendChild(d); scrollToBottom();
+}
+
+function addAssistantMessage(content) {
+    if (!hasDisplayableAssistantContent(content)) return;
+    const md = document.getElementById('chatMessages');
+    const d = document.createElement('div'); d.className = 'message assistant';
+    let h = '<div class="message-content">';
+    if (Array.isArray(content)) content.forEach(b => {
+        if (b.type === 'text') h += '<div class="md-content">'+renderMarkdown(b.text)+'</div>';
+    });
+    else if (typeof content === 'string') h += '<div class="md-content">'+renderMarkdown(content)+'</div>';
+    else h += '<div>'+escapeHtml(JSON.stringify(content))+'</div>';
+    h += '<div class="message-time">'+new Date().toLocaleTimeString()+'</div></div>';
+    d.innerHTML = h; md.appendChild(d); scrollToBottom();
+}
+
+function hasDisplayableAssistantContent(content) {
+    if (typeof content === 'string') return content.trim().length > 0;
+    if (Array.isArray(content)) {
+        return content.some(b => b && b.type === 'text' && String(b.text || '').trim().length > 0);
+    }
+    return !!content;
+}
+
+function addToolRunning(toolName, toolId, input) {
+    const md = document.getElementById('chatMessages');
+    const d = document.createElement('div'); d.className = 'tool-status tool-running'; d.id = 'tool-'+toolId;
+    d.innerHTML = '<div class="tool-status-content"><span class="tool-spinner"></span><strong>Calling: '+escapeHtml(toolName)+'</strong></div>';
+    md.appendChild(d); scrollToBottom();
+}
+
+function updateToolCompleted(toolId, toolName, result) {
+    const d = document.getElementById('tool-'+toolId);
+    if (!d) return;
+    d.className = 'tool-status tool-completed';
+    d.innerHTML = '<div class="tool-status-content"><span class="tool-check">Done</span><strong>'+escapeHtml(toolName)+'</strong><details class="tool-result"><summary>Show result</summary><pre>'+escapeHtml(result||'')+'</pre></details></div>';
+    scrollToBottom();
+}
+
+function scrollToBottom() {
+    const d = document.getElementById('chatMessages');
+    if (!d) return;
+    requestAnimationFrame(() => { d.scrollTop = d.scrollHeight; setTimeout(() => { d.scrollTop = d.scrollHeight; }, 100); });
+}
+
+function addSystemMessage(text, type) {
+    const md = document.getElementById('chatMessages');
+    const d = document.createElement('div');
+    d.style.textAlign = 'center'; d.style.margin = '10px 0'; d.style.fontSize = '12px';
+    d.style.color = type === 'error' ? '#e74c3c' : '#7f8c8d'; d.textContent = text;
+    md.appendChild(d); scrollToBottom();
+}
+
+function updateStatus(status, message) {
+    const b = document.getElementById('statusBadge');
+    b.className = 'status-badge status-'+status; b.textContent = message || status;
+}
+
+function updateStats(stats) {
+    if (!stats) return;
+    document.getElementById('tokenCount').textContent = (stats.token_count||0).toLocaleString();
+    document.getElementById('messageCount').textContent = stats.message_count||0;
+    document.getElementById('contextWindow').textContent = ((stats.context_window||200000)/1000).toFixed(0)+'K';
+    const up = (stats.usage_ratio||0)*100;
+    document.getElementById('tokenPercent').textContent = up.toFixed(1)+'% used';
+    const pb = document.getElementById('tokenProgress'); pb.style.width = up+'%';
+    pb.className = stats.is_blocking ? 'progress-fill danger' : stats.is_above_warning ? 'progress-fill warning' : 'progress-fill';
+    const a = document.getElementById('contextAlerts');
+    a.innerHTML = stats.is_blocking ? '<div class="alert alert-danger">⛔ Context limit reached! Please compact.</div>' : stats.is_above_warning ? '<div class="alert alert-warning">⚠️ Context usage is high.</div>' : '';
+}
+
+function showContextWarning(stats) {
+    document.getElementById('contextAlerts').innerHTML = '<div class="alert '+(stats.is_blocking?'alert-danger':'alert-warning')+'">'+(stats.is_blocking?'⛔ Context limit reached!':'⚠️ Context usage is high.')+'</div>';
+}
+
+async function compactContext() {
+    if (!currentSessionId) return;
+    try {
+        const r = await fetch('/api/sessions/'+currentSessionId+'/compact', { method:'POST' });
+        const d = await r.json();
+        if (d.success) { addSystemMessage('✅ Context compacted: '+d.before+' → '+d.after+' tokens ('+d.reduction_percent+'% reduction)'); updateStats(d.stats); document.getElementById('contextAlerts').innerHTML = ''; }
+        else addSystemMessage('❌ Compaction failed: '+d.error, 'error');
+    } catch (e) { addSystemMessage('❌ Compaction failed: '+e.message, 'error'); }
+}
+
+async function loadTeams() {
+    try {
+        const r = await fetch('/api/teams'); const d = await r.json();
+        const tl = document.getElementById('teamList'); tl.innerHTML = '';
+        if (d.teams && d.teams.length > 0) {
+            d.teams.forEach(t => {
+                const i = document.createElement('div'); i.className = 'team-item';
+                if (t.team_name === currentTeam) i.classList.add('active');
+                i.dataset.team = t.team_name;
+                i.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center"><span>'+t.team_name+'</span><button class="btn-dismiss" onclick="event.stopPropagation();deleteTeam(\''+t.team_name+'\')" style="font-size:10px;padding:2px 6px">✕</button></div><small style="opacity:0.7">'+(t.description||'No description')+'</small>';
+                i.onclick = () => switchTeam(t.team_name);
+                tl.appendChild(i);
+            });
+            if (!currentTeam) switchTeam(d.teams[0].team_name);
+        } else tl.innerHTML = '<small style="opacity:0.7">No teams found</small>';
+    } catch (e) { console.error('Failed to load teams:', e); }
+}
+
+async function loadSessions() { try { await loadTeamSessions(currentTeam); } catch (e) {} }
+
+        function _activateSessionUI(sessionId, messages, stats) {
+            currentSessionId = sessionId;
+
+            if (socket && socket.connected) {
+                socket.emit('join_session', { session_id: sessionId });
+            }
+
+            const messageInput = document.getElementById('messageInput');
+            const sendBtn = document.getElementById('sendBtn');
+            const compactBtn = document.getElementById('compactBtn');
+            messageInput.disabled = false;
+            sendBtn.disabled = false;
+            compactBtn.disabled = false;
+
+            const chatMessages = document.getElementById('chatMessages');
+            chatMessages.innerHTML = '';
+
+            if (messages && messages.length > 0) {
+                console.log(`Loading ${messages.length} messages`);
+                messages.forEach(msg => {
+                    if (msg.role === 'user') {
+                        const content = typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content);
+                        addUserMessage(content);
+                    } else if (msg.role === 'assistant') {
+                        addAssistantMessage(msg.content);
+                    }
+                });
+            }
+
+            document.querySelectorAll('.session-item').forEach(item => {
+                item.classList.remove('active');
+            });
+            const activeItem = document.querySelector(`[data-session="${sessionId}"]`);
+            if (activeItem) {
+                activeItem.classList.add('active');
+            }
+
+            document.getElementById('currentSessionLabel').textContent = sessionId.substring(0, 25) + '...';
+
+            if (stats) {
+                updateStats(stats);
+            }
+        }
+
+        async function loadSession(sessionId) {
+            console.log('Loading session:', sessionId);
+
+            try {
+                const statsResponse = await fetch(`/api/sessions/${sessionId}/stats`);
+
+                if (statsResponse.ok) {
+                    console.log('Loading active web session');
+
+                    let messages = [];
+                    const messagesResponse = await fetch(`/api/sessions/${sessionId}/messages`);
+                    if (messagesResponse.ok) {
+                        const data = await messagesResponse.json();
+                        if (data.success && data.messages) {
+                            messages = data.messages;
+                        }
+                    }
+
+                    const statsData = await statsResponse.json();
+                    _activateSessionUI(sessionId, messages, statsData);
+                    addSystemMessage(`Switched to active session: ${sessionId.substring(0, 20)}...`);
+                    return;
+                }
+
+                console.log('Loading saved session from disk');
+                const loadResponse = await fetch(`/api/sessions/${sessionId}/load`);
+                const data = await loadResponse.json();
+
+                if (!data.success) {
+                    addSystemMessage(`Failed to load session: ${data.error}`, 'error');
+                    return;
+                }
+
+                const activateResponse = await fetch(`/api/sessions/${sessionId}/activate`, {
+                    method: 'POST'
+                });
+                const activateData = await activateResponse.json();
+
+                if (!activateData.success) {
+                    console.warn('Failed to activate session:', activateData.error);
+                }
+
+                _activateSessionUI(
+                    sessionId,
+                    data.messages || [],
+                    activateData.stats || data.stats
+                );
+                addSystemMessage(`Loaded session: ${sessionId.substring(0, 20)}... (${(data.messages || []).length} messages)`);
+            } catch (error) {
+                console.error('Failed to load session:', error);
+                addSystemMessage(`Error loading session: ${error.message}`, 'error');
+            }
+        }
+
+        async function switchTeam(teamName) {
+            console.log('[switchTeam] Switching to team:', teamName);
+
+            currentTeam = teamName;
+            currentSessionId = null;
+            document.getElementById('currentTeam').textContent = `Team: ${teamName}`;
+
+            document.getElementById('messageInput').disabled = false;
+            document.getElementById('sendBtn').disabled = false;
+            document.getElementById('compactBtn').disabled = false;
+
+            const cm = document.getElementById('chatMessages');
+            if (cm) cm.innerHTML = '<div class="welcome-screen"><h2>Loading...</h2><p>Fetching sessions for '+escapeHtml(teamName)+'</p></div>';
+
+            document.querySelectorAll('.team-item').forEach(item => {
+                item.classList.remove('active');
+                if (item.dataset.team === teamName) {
+                    item.classList.add('active');
+                }
+            });
+
+            try {
+                await loadTeamSessions(teamName);
+                await loadLatestSessionForTeam(teamName);
+            } catch (err) {
+                console.error('[switchTeam] Error loading:', err);
+            }
+
+            if (!currentSessionId) {
+                if (cm) cm.innerHTML = '<div class="welcome-screen"><h2>👋 Welcome to Agent Teams</h2><p>Create a new session to start chatting with AI agents</p></div>';
+            }
+
+            loadMembers(teamName).catch(() => {});
+        }
+
+async function loadTeamSessions(teamName) {
+    try {
+        const r = await fetch('/api/teams/'+teamName+'/sessions'); const d = await r.json();
+        const sl = document.getElementById('sessionList'); sl.innerHTML = '';
+        if (d.sessions && d.sessions.length > 0) {
+            d.sessions.forEach(s => {
+                const i = document.createElement('div'); i.className = 'session-item'; i.dataset.session = s.session_id;
+                if (s.session_id === currentSessionId) i.classList.add('active');
+                i.innerHTML = '<div style="font-size:12px"><strong>'+s.session_id.substring(0,20)+'...</strong><br><small style="opacity:0.7">Messages: '+s.message_count+'<br>'+new Date(s.created_at).toLocaleString()+'<br>Source: '+(s.source||'unknown')+'</small></div>';
+                i.onclick = () => { loadSession(s.session_id); toggleSessionDropdown(); };
+                sl.appendChild(i);
+            });
+        } else sl.innerHTML = '<small style="opacity:0.7;padding:10px;display:block">No sessions</small>';
+    } catch (e) { console.error('Failed to load team sessions:', e); }
+}
+
+async function loadLatestSessionForTeam(teamName) {
+    try {
+        const r = await fetch('/api/teams/'+teamName+'/latest_session');
+        if (!r.ok) {
+            console.log('No latest session found for team:', teamName);
+            addSystemMessage(`No sessions found for ${teamName}. Create a new session to start.`);
+            return;
+        }
+        const d = await r.json();
+        if (d.success) {
+            await loadSession(d.session_id);
+        } else {
+            addSystemMessage(`Failed to load session: ${d.error || 'unknown error'}`, 'error');
+        }
+    } catch (e) {
+        console.error('Failed to load latest session:', e);
+    }
+}
+
+function toggleSessionDropdown() {
+    const d = document.getElementById('sessionDropdown');
+    d.style.display = d.style.display === 'none' ? 'block' : 'none';
+}
+
+document.addEventListener('click', (e) => {
+    const d = document.getElementById('sessionDropdown'), b = document.getElementById('sessionDropdownBtn');
+    if (d && b && !d.contains(e.target) && !b.contains(e.target)) d.style.display = 'none';
+});
+
+function showCreateTeamModal() { document.getElementById('createTeamModal').classList.add('active'); }
+function closeCreateTeamModal() { document.getElementById('createTeamModal').classList.remove('active'); }
+
+async function createTeam() {
+    const n = document.getElementById('teamName').value.trim();
+    if (!n) { alert('Please enter a team name'); return; }
+    try {
+        const r = await fetch('/api/teams', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name:n, description:document.getElementById('teamDescription').value.trim()}) });
+        const d = await r.json();
+        if (d.success) { closeCreateTeamModal(); loadTeams(); alert('Team "'+n+'" created!'); }
+        else alert('Failed: '+d.error);
+    } catch (e) { alert('Error: '+e.message); }
+}
+
+function escapeHtml(text) { const d = document.createElement('div'); d.textContent = text; return d.innerHTML; }
+
+function renderMarkdown(text) {
+    if (!text || typeof text !== 'string') return escapeHtml(String(text));
+    if (typeof marked !== 'undefined') { try { marked.setOptions({breaks:true,gfm:true}); return marked.parse(text); } catch(e) { return escapeHtml(text).replace(/\n/g,'<br>'); } }
+    return escapeHtml(text).replace(/\n/g,'<br>');
+}
+
+async function loadMembers(teamName) {
+    try { const r = await fetch('/api/teams/'+teamName+'/members'); const d = await r.json(); if (d.success) renderMembers(d.members||[]); } catch(e) {}
+}
+
+function renderMembers(members) {
+    const c = document.getElementById('memberList'); if (!c) return;
+    if (!members.length) { c.innerHTML = '<small style="opacity:0.7">No members</small>'; return; }
+    c.innerHTML = '';
+    const sm = {error:'status-error',working:'status-working',starting:'status-starting',shutdown:'status-shutdown'};
+    members.forEach(m => {
+        const s = sm[m.status]||'status-idle'; const d = document.createElement('div'); d.className = 'member-item';
+        d.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center"><div><div class="member-name">'+(m.is_alive?'🟢':'🔴')+' '+escapeHtml(m.name)+'</div><div class="member-role">'+escapeHtml(m.role)+'</div><span class="member-status '+s+'">'+m.status+'</span></div><button class="btn-dismiss" onclick="dismissMember(\''+escapeHtml(m.name)+'\')">✕</button></div>';
+        c.appendChild(d);
+    });
+}
+
+async function deleteTeam(teamName) {
+    if (!confirm('Delete "'+teamName+'"?')) return;
+    try { const r = await fetch('/api/teams/'+teamName,{method:'DELETE'}); const d = await r.json(); if(d.success){loadTeams();alert(d.message)}else alert(d.error); } catch(e) { alert(e.message); }
+}
+
+async function dismissMember(memberName) {
+    if (!confirm('Dismiss "'+memberName+'"?')) return;
+    try { const r = await fetch('/api/teams/'+currentTeam+'/members/'+memberName,{method:'DELETE'}); const d = await r.json(); if(d.success) loadMembers(currentTeam); else alert(d.error); } catch(e) { alert(e.message); }
+}
+
+function showSkillsModal() { document.getElementById('skillsModal').classList.add('active'); loadSkills(); }
+function closeSkillsModal() { document.getElementById('skillsModal').classList.remove('active'); }
+
+async function loadSkills() {
+    try {
+        const r = await fetch('/api/skills'); const d = await r.json();
+        const sl = document.getElementById('skillsList');
+        if (d.skills && d.skills.length > 0) {
+            sl.innerHTML = '';
+            d.skills.forEach(s => {
+                const c = document.createElement('div'); c.className = 'stat-card'; c.style.marginBottom = '10px';
+                c.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:start"><div><strong style="font-size:16px;color:#2c3e50">'+escapeHtml(s.name)+'</strong><p style="margin:5px 0;color:#7f8c8d;font-size:13px">'+escapeHtml(s.description)+'</p><small style="color:#95a5a6">Version: '+escapeHtml(s.version)+' | Author: '+escapeHtml(s.author)+'</small></div></div>';
+                sl.appendChild(c);
+            });
+        } else sl.innerHTML = '<p style="text-align:center;color:#7f8c8d">No skills found</p>';
+    } catch (e) { document.getElementById('skillsList').innerHTML = '<p style="text-align:center;color:#e74c3c">Failed to load skills</p>'; }
+}
+</script>
+</body>
+</html>
