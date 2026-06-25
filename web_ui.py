@@ -23,8 +23,8 @@ from flask_socketio import SocketIO, emit, join_room, leave_room
 from dotenv import load_dotenv
 
 # Import agent modules
-import s09_agent_teams_fixed as agent_core
-from s09_agent_teams_fixed import (
+import agent_teams as agent_core
+from agent_teams import (
     TEAM_BASE_DIR,
     SESSIONS_DIR,
     MULTI_TEAM,
@@ -293,6 +293,7 @@ class WebAgentSession:
         self.messages: List[dict] = []
         self.is_processing = False
         self.created_at = datetime.now()
+        self._plan_done = False
         self.last_user_activity_at: Optional[float] = None
 
     def add_message(self, role: str, content):
@@ -320,12 +321,70 @@ class WebAgentSession:
             "message_count": len(self.messages)
         }
 
+    def _plan_team(self, query: str):
+        """System-level pre-planning: determine if task needs teammates.
+        Called before the agent loop — not a tool visible to the user.
+        """
+        try:
+            print(f"[web_ui] plan_team: calling for '{query[:60]}...'", flush=True)
+            resp = api_adapter.create_message(
+                messages=[{"role": "user", "content":
+                    f"Analyze this task and decide if teammates are needed.\n\n"
+                    f"Task: {query}\n\n"
+                    f"Return ONLY valid JSON: {{\"need_team\": bool, \"team_name\": \"suggested_name\", \"reasoning\": \"...\", "
+                    f"\"members\": [{{\"name\": \"...\", \"role\": \"...\"}}]}}"
+                }],
+                max_tokens=2000, temperature=0.3)
+            text = ""
+            for b in resp.content:
+                if isinstance(b, dict) and b.get("type") == "text":
+                    text += b.get("text", "")
+                elif hasattr(b, "text"):
+                    text += b.text
+            start = text.find("{")
+            end = text.rfind("}") + 1
+            if start >= 0 and end > start:
+                plan = json.loads(text[start:end])
+                print(f"[web_ui] plan_team result: need_team={plan.get('need_team')}, "
+                      f"members={[m.get('name') for m in plan.get('members', [])]}", flush=True)
+                return plan
+            print(f"[web_ui] plan_team: no valid JSON in response", flush=True)
+        except Exception as e:
+            print(f"[web_ui] plan_team error: {e}", flush=True)
+        return None
+
     def process_query(self, query: str) -> dict:
         if self.is_processing:
             return {"error": "Already processing"}
         self.is_processing = True
         try:
-            self.add_message("user", f"[Always respond as the leader. You are NOT a teammate.]\n\n{query}")
+            # Pre-planning: system-level team plan (once per session)
+            if not self._plan_done and len(self.messages) <= 2:
+                self._plan_done = True
+                plan = self._plan_team(query)
+                if plan and plan.get("need_team"):
+                    tn = plan.get("team_name", "task_team")
+                    members_desc = "\n".join(
+                        f"  - {m['name']} ({m['role']})" for m in plan.get("members", []))
+                    # System-level: force create + switch before LLM acts
+                    if tn not in MULTI_TEAM.teams:
+                        MULTI_TEAM.create_team(tn, plan.get("reasoning", "")[:100])
+                    with _team_switch_lock:
+                        switch_to_team(tn)
+                        self._bus = agent_core.BUS
+                        self._team = agent_core.TEAM
+                        self._tasks = agent_core.TASKS
+                    self._switch_session_team(tn)
+                    query = (f"[PLAN] Already switched to team '{tn}'. "
+                             f"{plan.get('reasoning', '')}\n\n"
+                             f"Spawn these members:\n{members_desc}\n"
+                             f"Then delegate tasks to them.\n\n{query}")
+            team_dir = str(TEAM_BASE_DIR / self.team_name)
+            self.add_message("user",
+                f"[Always respond as the leader. You are NOT a teammate. "
+                f"Do NOT switch teams or call recall_transcript unless asked. "
+                f"Stay in team '{self.team_name}'. "
+                f"Write ALL files to team directory: {team_dir}.\n\n{query}")
             socketio.emit('agent_status', {
                 'session_id': self.session_id,
                 'status': 'thinking',
@@ -588,7 +647,7 @@ class WebAgentSession:
             members = _broadcast_targets_for(team, bus)
             return bus.broadcast("lead", inp["content"], members)
         elif name == "spawn_subagent":
-            from s09_agent_teams_fixed import run_subagent
+            from agent_teams import run_subagent
             return run_subagent("lead", inp["prompt"], inp.get("description", ""))
         elif name == "spawn_teammate":
             return team.spawn(inp["name"], inp["role"], inp["prompt"])
@@ -631,22 +690,59 @@ class WebAgentSession:
                     limit=inp.get("limit", 10)),
                 indent=2, ensure_ascii=False)
         elif name == "switch_team":
+            old_team = self.team_name
             with _team_switch_lock:
                 result = switch_to_team(inp["team_name"])
                 self.team_name = inp["team_name"]
                 self._bus = agent_core.BUS
                 self._team = agent_core.TEAM
                 self._tasks = agent_core.TASKS
-            socketio.emit('team_changed', {
-                'session_id': self.session_id,
-                'team_name': self.team_name
-            }, room=self.session_id)
+            if self.team_name != old_team:
+                self._switch_session_team(self.team_name)
+            return result
+
+        elif name == "create_team":
+            old_team = self.team_name
+            with _team_switch_lock:
+                result = TOOL_HANDLERS.get("create_team")(**inp)
+                if hasattr(agent_core.TEAM, 'team_name'):
+                    self.team_name = agent_core.TEAM.team_name
+                    self._bus = agent_core.BUS
+                    self._team = agent_core.TEAM
+                    self._tasks = agent_core.TASKS
+            if self.team_name != old_team:
+                self._switch_session_team(self.team_name)
             return result
 
         handler = TOOL_HANDLERS.get(name)
         if handler:
             return handler(**inp)
         return f"Unknown tool: {name}"
+
+    def _switch_session_team(self, new_team_name: str):
+        """Cleanly switch this session to a new team: save old, create new."""
+        old_team = self.team_name
+        if old_team == new_team_name:
+            return
+        if self.messages:
+            save_session_messages(self.messages, old_team, "lead",
+                                  f"pre-switch {self.session_id}")
+        old_sid = self.session_id
+        self.team_name = new_team_name
+        self.session_id = f"web_{int(time.time())}_{old_sid[-8:]}"
+        self.messages = []
+        self.created_at = datetime.now()
+        active_sessions.pop(old_sid, None)
+        active_sessions[self.session_id] = self
+        event_data = {
+            'session_id': self.session_id,
+            'old_session_id': old_sid,
+            'team_name': new_team_name
+        }
+        socketio.emit('team_changed', event_data, room=old_sid)
+        join_room(self.session_id)
+        socketio.emit('team_changed', event_data, room=self.session_id)
+        leave_room(old_sid)
 
 
 # Flask routes
@@ -996,6 +1092,7 @@ def activate_session(session_id: str):
 
         sess = WebAgentSession(session_id, team_name, user_id)
         sess.messages = session_data.get("messages", [])
+        sess._plan_done = True  # loaded from history, don't re-plan
 
         active_sessions[session_id] = sess
 

@@ -161,7 +161,7 @@ leader 会自动 `send_message` → 首次调用时**自动 spawn** 队员线程
 ```
 agents/
 ├── web_ui.py                    # Web UI 入口
-├── s09_agent_teams_fixed.py     # Agent 核心
+├── agent_teams.py               # Agent 核心
 ├── .team/                       # 团队数据
 │   ├── crypto_quant_trading/
 │   │   ├── config.json          # 成员列表
@@ -390,7 +390,7 @@ call plan_team()
    ↓
 SYSTEM validates output
    ↓
-ALLOW or BLOCK next tools (spawn_teammate / send_message)
+next tools (spawn_teammate / send_message)
 
 Step 1：Leader Planning（纯 LLM）
 输入任务
@@ -440,7 +440,7 @@ more agents ≠ always better
 
 小任务：multi-agent更慢（overhead）
 大任务：multi-agent更快
-4. 最关键的一点（很多人忽略）
+1. 最关键的一点（很多人忽略）
 
 你的系统不是“正确性系统”，是“组织策略系统”
 
@@ -457,3 +457,30 @@ more agents ≠ always better
 time / token / tool calls
 3. Scalability vs complexity
 任务复杂度 ↑ → agent数量 ↑ → performance变化
+
+每轮 Agent Loop :
+  → Micro-compact (无损)
+  → should_autocompact()  ← 检查电路是否断开
+      ├─ circuit_open ? → return False（跳过压缩，防止无限重试）
+      └─ token > 80% ? → 触发 compress_context_full()
+           ├─ 成功 → on_compress_success() → failures=0, circuit 闭合
+           └─ 失败 → on_compress_failure() → failures++
+                     → failures ≥ 3 → circuit_open=True
+                     → 打印 "⚠️ Circuit breaker OPEN"
+                     → 后续所有 should_autocompact() 返回 False
+                     → 只有手动 /compact 成功才能闭合
+
+最坏情况：连 90% 强压也失败 3 次 → circuit 再断开 → 但对话仍可以继续（只是不能再加新消息）→ 用户点 🗜️ Compact Context 手动触发 → 成功后电路闭合。
+不会崩溃，最坏就是提示你该压缩了。
+
+# 初始化
+self.circuit_open = False          # 电路正常（通路）
+
+# 3 次压缩失败后
+self.circuit_open = True           # 电路断开（断路）
+类比电闸：
+
+状态	含义
+False（通路）	自动压缩正常工作
+True（断路）	跳闸了，不再自动压缩，防止无限重试浪费 API 额度
+就像家里跳闸——不是房子塌了，只是保险丝熔断。手动点一次 Compact Context 按钮就是"合闸"，成功后 circuit_open = False 恢复正常。

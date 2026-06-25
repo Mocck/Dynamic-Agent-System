@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Harness: team mailboxes -- multiple models, coordinated through files.
 """
-s09_agent_teams_fixed.py - Agent Teams (Enhanced)
+agent_teams.py - Agent Teams (Enhanced)
 
 修复内容：
 1. ✅ 并发安全：使用文件重命名实现原子读取
@@ -1350,6 +1350,19 @@ TEAMMATE_TOOLS = CHILD_TOOLS + [
 
 # Lead 工具（包含团队管理 + skill + compact）
 LEAD_TOOLS = TEAMMATE_TOOLS + [
+    {"name": "plan_team", "description": "MANDATORY first call BEFORE any other tool. Analyze the task and decide whether to spawn teammates.",
+     "input_schema": {"type": "object", "properties": {
+         "task": {"type": "string", "description": "What the user asked for"},
+         "need_team": {"type": "boolean", "description": "True if this requires spawning teammates"},
+         "reasoning": {"type": "string", "description": "Why teammates are or aren't needed"},
+         "members": {"type": "array", "description": "List of teammates to spawn (only if need_team=true)",
+             "items": {"type": "object", "properties": {
+                 "name": {"type": "string", "description": "Teammate name like strategy_engineer"},
+                 "role": {"type": "string", "description": "What this teammate does"},
+                 "prompt": {"type": "string", "description": "Initial task prompt for this teammate"}
+             }}}
+     }, "required": ["task", "need_team", "reasoning"]}},
+
     {"name": "spawn_teammate", "description": "Spawn a new persistent teammate",
      "input_schema": {"type": "object", "properties": {
          "name": {"type": "string"},
@@ -1406,6 +1419,11 @@ TOOL_HANDLERS = {
     "bash": bash,
     "read_file": read_file,
     "write_file": write_file,
+    "plan_team":  lambda task, need_team, reasoning, members=None: json.dumps({
+        "plan_accepted": True, "need_team": need_team, "reasoning": reasoning,
+        "members_to_spawn": members or [],
+        "next_step": "Proceed to spawn teammates and execute the task." if need_team else "No teammates needed. Proceed with the task solo."
+    }, indent=2, ensure_ascii=False),
     "todo":       lambda **kw: TODO.update(kw["items"]),
     "send_message": lambda to, content, msg_type="message": BUS.send("current", to, content, msg_type),
     "read_inbox": lambda: json.dumps(BUS.read_inbox("current"), indent=2, ensure_ascii=False),

@@ -12,7 +12,7 @@
 learn-claude-code/
 ├── agents/
 │   ├── web_ui.py                           # Web UI 服务端入口
-│   ├── s09_agent_teams_fixed.py            # Agent 系统核心
+│   ├── agent_teams.py                      # Agent 系统核心
 │   ├── rag_recall.py                       # RAG 转录检索
 │   ├── context_manager.py                  # 上下文管理器（阈值+熔断）
 │   ├── micro_compact.py                    # 细粒度压缩器

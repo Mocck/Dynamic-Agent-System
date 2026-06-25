@@ -227,7 +227,12 @@ function initializeSocket() {
     });
     socket.on('agent_status', (data) => { if (data.session_id === currentSessionId) { updateStatus(data.status, data.message); loadMembers(currentTeam).catch(()=>{}); } });
     socket.on('team_changed', (data) => {
-        if (data.session_id !== currentSessionId || !data.team_name) return;
+        if (!data.team_name) return;
+        if (data.old_session_id === currentSessionId) {
+            currentSessionId = data.session_id;
+            socket.emit('join_session', { session_id: data.session_id });
+        }
+        if (data.session_id !== currentSessionId) return;
         currentTeam = data.team_name;
         document.getElementById('currentTeam').textContent = `Team: ${currentTeam}`;
         document.querySelectorAll('.team-item').forEach(item => {
@@ -235,6 +240,7 @@ function initializeSocket() {
         });
         loadMembers(currentTeam).catch(()=>{});
         loadTeams().catch(()=>{});
+        loadTeamSessions(currentTeam).catch(()=>{});
     });
 
     let streamMsgEl = null, streamRendered = false;
